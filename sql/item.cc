@@ -6694,6 +6694,31 @@ Item_field::fix_outer_field(THD *thd, Field **from_field, Item **reference)
             set_if_bigger(thd->lex->in_sum_func->max_arg_level,
                           select->nest_level);
           }
+          else if (last_checked_context->select_lex->having_fix_field &&
+                   (ref_type == REF_ITEM || ref_type == FIELD_ITEM))
+          {
+            /*
+              A subquery in HAVING of the outer select is being fixed. As for
+              a table field (see the end of this function), resolve the
+              reference against the SELECT and GROUP BY lists of the outer
+              select: the view field reads the underlying table row, which
+              after grouping is the last row read, not the current group.
+              An argument of a set function aggregated in the outer select
+              (handled above) must keep reading the table rows.
+            */
+            Item_ident *view_field= (Item_ident*) (*reference);
+            Item_ref *rf= new (thd->mem_root)
+                            Item_ref(thd, context, view_field->db_name,
+                                     view_field->table_name,
+                                     view_field->field_name);
+            if (!rf)
+              return -1;
+            thd->change_item_tree(reference, rf);
+            DBUG_ASSERT(!rf->fixed());                // Assured by Item_ref()
+            if (rf->fix_fields(thd, reference) || rf->check_cols(1))
+              return -1;
+            return 0;
+          }
           /*
             A reference to a view field had been found and we
             substituted it instead of this Item (find_field_in_tables

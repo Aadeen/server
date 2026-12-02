@@ -1551,6 +1551,306 @@ tf1	val
 1	10
 2	NULL
 drop table t1, t2;
+#
+# MDEV-42669 Correlated EXISTS in HAVING loses its reference to a
+#            derived-table alias
+#
+# An outer reference to a column of a merged derived table, view or
+# CTE from a subquery in HAVING of a grouping select must read the
+# grouped value, like a reference to a base table column does.
+# Each derived/view/CTE query is followed by its base table twin.
+#
+CREATE TABLE g (k INT, m INT);
+INSERT INTO g VALUES (1,10),(1,11),(2,20),(3,30);
+CREATE TABLE g2 (k INT);
+INSERT INTO g2 VALUES (2),(3),(1),(1);
+CREATE TABLE t10 (k INT);
+INSERT INTO t10 VALUES (11),(12),(13);
+CREATE TABLE sx (x INT);
+INSERT INTO sx VALUES (1);
+CREATE TABLE sx2 (x INT);
+INSERT INTO sx2 VALUES (1),(5);
+CREATE TABLE sx3 (x INT);
+INSERT INTO sx3 VALUES (3);
+CREATE TABLE sx12 (x INT);
+INSERT INTO sx12 VALUES (12);
+# Original test case
+SELECT k FROM (SELECT k FROM g) AS d GROUP BY d.k
+HAVING EXISTS (SELECT 1 FROM sx WHERE sx.x = d.k);
+k
+1
+SELECT k FROM g GROUP BY g.k
+HAVING EXISTS (SELECT 1 FROM sx WHERE sx.x = g.k);
+k
+1
+# NOT EXISTS
+SELECT k FROM (SELECT k FROM g) AS d GROUP BY d.k
+HAVING NOT EXISTS (SELECT 1 FROM sx WHERE sx.x = d.k);
+k
+2
+3
+SELECT k FROM g GROUP BY g.k
+HAVING NOT EXISTS (SELECT 1 FROM sx WHERE sx.x = g.k);
+k
+2
+3
+# The value of the last scanned row must not be used
+SELECT k FROM (SELECT k FROM g2) AS d GROUP BY d.k
+HAVING EXISTS (SELECT 1 FROM sx WHERE sx.x = d.k);
+k
+1
+SELECT k FROM g2 GROUP BY g2.k
+HAVING EXISTS (SELECT 1 FROM sx WHERE sx.x = g2.k);
+k
+1
+# Subquery table is not a constant table
+SELECT k FROM (SELECT k FROM g) AS d GROUP BY d.k
+HAVING EXISTS (SELECT 1 FROM sx2 WHERE sx2.x = d.k);
+k
+1
+SELECT k FROM g GROUP BY g.k
+HAVING EXISTS (SELECT 1 FROM sx2 WHERE sx2.x = g.k);
+k
+1
+# Mergeable view
+CREATE ALGORITHM=MERGE VIEW v1 AS SELECT k FROM g;
+SELECT k FROM v1 GROUP BY v1.k
+HAVING EXISTS (SELECT 1 FROM sx WHERE sx.x = v1.k);
+k
+1
+SELECT k FROM g GROUP BY g.k
+HAVING EXISTS (SELECT 1 FROM sx WHERE sx.x = g.k);
+k
+1
+# Mergeable view in another database, database-qualified reference
+CREATE DATABASE mdev42669;
+CREATE ALGORITHM=MERGE VIEW mdev42669.v2 AS SELECT k FROM test.g;
+SELECT k FROM mdev42669.v2 GROUP BY mdev42669.v2.k
+HAVING EXISTS (SELECT 1 FROM sx WHERE sx.x = mdev42669.v2.k);
+k
+1
+SELECT k FROM test.g GROUP BY test.g.k
+HAVING EXISTS (SELECT 1 FROM sx WHERE sx.x = test.g.k);
+k
+1
+# Non-recursive CTE
+WITH d AS (SELECT k FROM g)
+SELECT k FROM d GROUP BY d.k
+HAVING EXISTS (SELECT 1 FROM sx WHERE sx.x = d.k);
+k
+1
+SELECT k FROM g GROUP BY g.k
+HAVING EXISTS (SELECT 1 FROM sx WHERE sx.x = g.k);
+k
+1
+# Column alias in the derived table
+SELECT kk FROM (SELECT k AS kk FROM g) AS d GROUP BY d.kk
+HAVING EXISTS (SELECT 1 FROM sx WHERE sx.x = d.kk);
+kk
+1
+SELECT k AS kk FROM g GROUP BY g.k
+HAVING EXISTS (SELECT 1 FROM sx WHERE sx.x = g.k);
+kk
+1
+# Expression in the derived table
+SELECT k2 FROM (SELECT k*2 AS k2 FROM g) AS d GROUP BY d.k2
+HAVING EXISTS (SELECT 1 FROM sx WHERE sx.x*2 = d.k2);
+k2
+2
+SELECT k*2 AS k2 FROM g GROUP BY k2
+HAVING EXISTS (SELECT 1 FROM sx WHERE sx.x*2 = k2);
+k2
+2
+# Select list alias differs from the grouping column
+SELECT d.k AS a FROM (SELECT k FROM g) AS d GROUP BY d.k
+HAVING EXISTS (SELECT 1 FROM sx WHERE sx.x = d.k);
+a
+1
+SELECT g.k AS a FROM g GROUP BY g.k
+HAVING EXISTS (SELECT 1 FROM sx WHERE sx.x = g.k);
+a
+1
+# Nested derived tables
+SELECT k FROM (SELECT k FROM (SELECT k FROM g) AS d0) AS d GROUP BY d.k
+HAVING EXISTS (SELECT 1 FROM sx WHERE sx.x = d.k);
+k
+1
+SELECT k FROM g GROUP BY g.k
+HAVING EXISTS (SELECT 1 FROM sx WHERE sx.x = g.k);
+k
+1
+# Two derived tables with the same column name: d2.k must be used
+SELECT d1.k, d2.k
+FROM (SELECT k FROM g) AS d1 JOIN (SELECT k FROM t10) AS d2
+ON d2.k = d1.k + 10
+GROUP BY d1.k, d2.k
+HAVING EXISTS (SELECT 1 FROM sx12 WHERE sx12.x = d2.k);
+k	k
+2	12
+SELECT b1.k, b2.k
+FROM g AS b1 JOIN t10 AS b2 ON b2.k = b1.k + 10
+GROUP BY b1.k, b2.k
+HAVING EXISTS (SELECT 1 FROM sx12 WHERE sx12.x = b2.k);
+k	k
+2	12
+# Derived table alias equal to a base table name
+SELECT k FROM (SELECT k FROM g) AS g GROUP BY g.k
+HAVING EXISTS (SELECT 1 FROM sx WHERE sx.x = g.k);
+k
+1
+SELECT k FROM g GROUP BY g.k
+HAVING EXISTS (SELECT 1 FROM sx WHERE sx.x = g.k);
+k
+1
+# Upper case identifiers
+SELECT D.K AS K FROM (SELECT k FROM g) AS D GROUP BY D.K
+HAVING EXISTS (SELECT 1 FROM sx WHERE sx.x = D.K);
+K
+1
+SELECT K FROM g AS G GROUP BY G.K
+HAVING EXISTS (SELECT 1 FROM sx WHERE sx.x = G.K);
+K
+1
+# Unqualified reference
+SELECT k FROM (SELECT k FROM g) AS d GROUP BY k
+HAVING EXISTS (SELECT 1 FROM sx WHERE sx.x = k);
+k
+1
+SELECT k FROM g GROUP BY k
+HAVING EXISTS (SELECT 1 FROM sx WHERE sx.x = k);
+k
+1
+# Outer reference two subquery levels deep
+SELECT k FROM (SELECT k FROM g) AS d GROUP BY d.k
+HAVING EXISTS (SELECT 1 FROM sx WHERE
+EXISTS (SELECT 1 FROM sx2
+WHERE sx2.x = sx.x AND sx2.x = d.k));
+k
+1
+SELECT k FROM g GROUP BY g.k
+HAVING EXISTS (SELECT 1 FROM sx WHERE
+EXISTS (SELECT 1 FROM sx2
+WHERE sx2.x = sx.x AND sx2.x = g.k));
+k
+1
+# Aggregate of the outer column inside the subquery
+SELECT k FROM (SELECT k FROM g) AS d GROUP BY d.k
+HAVING EXISTS (SELECT 1 FROM sx WHERE sx.x = MAX(d.k));
+k
+1
+SELECT k FROM g GROUP BY g.k
+HAVING EXISTS (SELECT 1 FROM sx WHERE sx.x = MAX(g.k));
+k
+1
+SELECT COUNT(*) FROM (SELECT k FROM g) AS d
+HAVING EXISTS (SELECT 1 FROM sx3 WHERE sx3.x = MAX(d.k));
+COUNT(*)
+4
+SELECT COUNT(*) FROM g
+HAVING EXISTS (SELECT 1 FROM sx3 WHERE sx3.x = MAX(g.k));
+COUNT(*)
+4
+# HAVING without GROUP BY, no aggregate
+SELECT k FROM (SELECT k FROM g) AS d
+HAVING EXISTS (SELECT 1 FROM sx WHERE sx.x = d.k);
+k
+1
+1
+SELECT k FROM g
+HAVING EXISTS (SELECT 1 FROM sx WHERE sx.x = g.k);
+k
+1
+1
+SELECT 1 AS c FROM (SELECT k FROM g) AS d
+HAVING EXISTS (SELECT 1 FROM sx WHERE sx.x = d.k);
+c
+1
+1
+SELECT 1 AS c FROM g
+HAVING EXISTS (SELECT 1 FROM sx WHERE sx.x = g.k);
+c
+1
+1
+# HAVING without GROUP BY, with aggregate: the non-aggregated
+# column is not accessible, as for a base table
+SELECT COUNT(*) FROM (SELECT k FROM g) AS d
+HAVING EXISTS (SELECT 1 FROM sx WHERE sx.x = d.k);
+ERROR 42S22: Unknown column 'd.k' in 'WHERE'
+SELECT COUNT(*) FROM g
+HAVING EXISTS (SELECT 1 FROM sx WHERE sx.x = g.k);
+ERROR 42S22: Unknown column 'test.g.k' in 'WHERE'
+# WITH ROLLUP
+SELECT k FROM (SELECT k FROM g) AS d GROUP BY d.k WITH ROLLUP
+HAVING EXISTS (SELECT 1 FROM sx WHERE sx.x = d.k);
+k
+1
+SELECT k FROM g GROUP BY g.k WITH ROLLUP
+HAVING EXISTS (SELECT 1 FROM sx WHERE sx.x = g.k);
+k
+1
+# ONLY_FULL_GROUP_BY
+SET @save_sql_mode= @@sql_mode;
+SET sql_mode= 'ONLY_FULL_GROUP_BY';
+SELECT k FROM (SELECT k FROM g) AS d GROUP BY d.k
+HAVING EXISTS (SELECT 1 FROM sx WHERE sx.x = d.k);
+k
+1
+SELECT k FROM g GROUP BY g.k
+HAVING EXISTS (SELECT 1 FROM sx WHERE sx.x = g.k);
+k
+1
+SET sql_mode= @save_sql_mode;
+# A column that is not in the GROUP BY list is not accessible
+# from a subquery in HAVING, as for a base table
+SELECT COUNT(*) FROM (SELECT k, m FROM g) AS d GROUP BY d.k
+HAVING EXISTS (SELECT 1 FROM sx WHERE sx.x = d.m);
+ERROR 42S22: Unknown column 'd.m' in 'WHERE'
+SELECT COUNT(*) FROM g GROUP BY g.k
+HAVING EXISTS (SELECT 1 FROM sx WHERE sx.x = g.m);
+ERROR 42S22: Unknown column 'test.g.m' in 'WHERE'
+# Prepared statements
+PREPARE s1 FROM 'SELECT k FROM (SELECT k FROM g) AS d GROUP BY d.k
+                 HAVING EXISTS (SELECT 1 FROM sx WHERE sx.x = d.k)';
+EXECUTE s1;
+k
+1
+EXECUTE s1;
+k
+1
+DEALLOCATE PREPARE s1;
+PREPARE s2 FROM 'SELECT k FROM g GROUP BY g.k
+                 HAVING EXISTS (SELECT 1 FROM sx WHERE sx.x = g.k)';
+EXECUTE s2;
+k
+1
+EXECUTE s2;
+k
+1
+DEALLOCATE PREPARE s2;
+# Stored procedures
+CREATE PROCEDURE p1()
+SELECT k FROM (SELECT k FROM g) AS d GROUP BY d.k
+HAVING EXISTS (SELECT 1 FROM sx WHERE sx.x = d.k);
+CREATE PROCEDURE p2()
+SELECT k FROM g GROUP BY g.k
+HAVING EXISTS (SELECT 1 FROM sx WHERE sx.x = g.k);
+CALL p1();
+k
+1
+CALL p1();
+k
+1
+CALL p2();
+k
+1
+CALL p2();
+k
+1
+DROP PROCEDURE p1;
+DROP PROCEDURE p2;
+DROP DATABASE mdev42669;
+DROP VIEW v1;
+DROP TABLE g, g2, t10, sx, sx2, sx3, sx12;
 # End of 10.11 tests
 #
 # Test of "Derived tables and union can now create distinct keys"
