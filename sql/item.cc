@@ -6282,6 +6282,45 @@ Item_field::fix_outer_field(THD *thd, Field **from_field, Item **reference)
             set_if_bigger(thd->lex->in_sum_func->max_arg_level,
                           select->nest_level);
           }
+          else if (last_checked_context->select_lex->having_fix_field &&
+                   (ref_type == REF_ITEM || ref_type == FIELD_ITEM))
+          {
+            /*
+              A subquery in HAVING of the outer select is being fixed. As for
+              a table field (see fix_field_reference_to_having()), resolve the
+              reference against the SELECT and GROUP BY lists of the outer
+              select: the view field reads the underlying table row, which
+              after grouping is the last row read, not the current group.
+              An argument of a set function aggregated in the outer select
+              (handled above) must keep reading the table rows.
+              As in fix_field_reference_to_having(), the wrapper is made
+              permanent on the first execution.
+            */
+            if (thd->stmt_arena->state != Query_arena::STMT_EXECUTED)
+            {
+              Query_arena *arena= 0, backup;
+              bool is_first_execution= thd->is_first_query_execution();
+              if (is_first_execution && !thd->stmt_arena->is_conventional())
+                arena= thd->activate_stmt_arena_if_needed(&backup);
+              Item_ident *view_field= (Item_ident*) (*reference);
+              Item_ref *rf= new (thd->mem_root)
+                              Item_ref(thd, context, view_field->db_name,
+                                       view_field->table_name,
+                                       view_field->field_name);
+              if (rf)
+              {
+                if (is_first_execution)
+                  *reference= rf;
+                else
+                  thd->change_item_tree(reference, rf);
+              }
+              if (arena)
+                thd->restore_active_arena(arena, &backup);
+              if (!rf || rf->fix_fields(thd, reference) || rf->check_cols(1))
+                return -1;
+            }
+            return 0;
+          }
           /*
             A reference to a view field had been found and we
             substituted it instead of this Item (find_field_in_tables
